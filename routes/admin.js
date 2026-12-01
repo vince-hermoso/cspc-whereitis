@@ -19,7 +19,10 @@ const categoryModel = require('../models/categoryModel');
 const locationModel = require('../models/locationModel');
 const noteModel = require('../models/noteModel');
 const belongingModel = require('../models/belongingModel');
+<<<<<<< HEAD
+=======
 const guestClaimRequestModel = require('../models/guestClaimRequestModel');
+>>>>>>> 31ad91517da43db52cd8a089378967b9c39f04a8
 const { pool } = require('../db');
 const status = require('../lib/status');
 const officeReceipt = require('../lib/officeReceipt');
@@ -34,9 +37,14 @@ const adminModel = require('../models/adminModel');
 // ---------------------------------------------------------------------
 async function staffQueueHandler(req, res, next) {
   try {
+<<<<<<< HEAD
+    const [pendingClaims, pendingGuestQrAlerts, aging] = await Promise.all([
+      claimModel.listPending(),
+=======
     const [pendingClaims, pendingGuestClaims, pendingGuestQrAlerts, aging, adminBadges] = await Promise.all([
       claimModel.listPending(),
       guestClaimRequestModel.listPending(),
+>>>>>>> 31ad91517da43db52cd8a089378967b9c39f04a8
       belongingModel.listGuestAlertsNeedingReceipt(),
       reportModel.itemsAgingOver(60),
       adminModel.badges(),
@@ -57,9 +65,13 @@ async function staffQueueHandler(req, res, next) {
     res.render('admin/staff', {
       title: 'Staff queue',
       pendingClaims,
+<<<<<<< HEAD
+      pendingGuestQrAlerts,
+=======
       pendingGuestClaims,
       pendingGuestQrAlerts,
       adminBadges,
+>>>>>>> 31ad91517da43db52cd8a089378967b9c39f04a8
       officeReceiptLocations: officeReceipt.LOCATIONS,
       receiptProofTypes: receiptProof.TYPES,
       aging,
@@ -73,6 +85,8 @@ async function staffQueueHandler(req, res, next) {
 // GET /staff (under the /admin mount this is /admin/staff)
 router.get('/staff', requireStaff, staffQueueHandler);
 
+<<<<<<< HEAD
+=======
 router.post('/staff/guest-claims/:id/confirm', requireStaff, async (req, res, next) => {
   const requestId = Number(req.params.id);
   if (!Number.isSafeInteger(requestId) || requestId < 1) {
@@ -153,6 +167,7 @@ router.post('/staff/guest-claims/:id/reject', requireStaff, async (req, res, nex
   }
 });
 
+>>>>>>> 31ad91517da43db52cd8a089378967b9c39f04a8
 router.post('/staff/qr-alerts/:id/received', requireStaff, async (req, res, next) => {
   try {
     const alertId = Number(req.params.id);
