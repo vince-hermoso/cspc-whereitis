@@ -148,11 +148,13 @@ describe('guest found-item workflow', () => {
     expect(reports).toHaveLength(0);
   });
 
-  it('privately notifies a tagged-item owner only after staff confirms physical receipt', async () => {
+  it('lets a signed-in finder privately message a tagged-item owner without exposing contact details', async () => {
     const owner = await findUser('owner.test@cspc.edu.ph');
-    const staff = await findUser('staff.test@cspc.edu.ph');
+    const finder = await findUser('student.test@cspc.edu.ph');
     const belonging = await createTaggedItem(owner.id);
+    const tagUrl = '/qr/' + encodeURIComponent(belonging.tag_code);
     const finderAgent = request.agent(app);
+
     const guestForm = await finderAgent.get('/reports/new?kind=found');
     expect(guestForm.status).toBe(200);
     expect(guestForm.text).toContain('Scan or enter a QR code');
@@ -162,95 +164,45 @@ describe('guest found-item workflow', () => {
     expect(scannerPage.status).toBe(200);
     expect(scannerPage.text).toContain('Or enter sticker / reference code');
 
-    const scanPage = await finderAgent.get('/qr/' + encodeURIComponent(belonging.tag_code));
-    expect(scanPage.status).toBe(200);
-    const formToken = scanPage.text.match(/name="form_token"\s+value="([^"]+)"/);
-    expect(formToken).toBeTruthy();
-    const csrf = scanPage.text.match(/name="_csrf"\s+value="([^"]+)"/);
-    expect(csrf).toBeTruthy();
+    // Tagged-belonging stickers are sign-in-first: a guest is redirected, then returns after signing in.
+    const guestScan = await finderAgent.get(tagUrl);
+    expect(guestScan.status).toBe(303);
+    expect(guestScan.headers.location).toContain('/sign-in');
+    await signIn(finderAgent, 'student.test@cspc.edu.ph', 'StudentPass123!');
 
-    await new Promise((resolve) => setTimeout(resolve, 1100));
-    const submitted = await finderAgent.post('/qr/' + encodeURIComponent(belonging.tag_code) + '/message')
+    const scanPage = await finderAgent.get(tagUrl);
+    expect(scanPage.status).toBe(200);
+    // The scan page must not expose the owner's private contact details.
+    expect(scanPage.text).not.toContain('owner.test@cspc.edu.ph');
+
+    const csrf = await csrfFor(finderAgent, tagUrl);
+    const submitted = await finderAgent.post(tagUrl + '/message')
       .type('form')
       .send({
-        _csrf: csrf[1],
-        form_token: formToken[1],
-        website: '',
+        _csrf: csrf,
         message: 'I found this beside the library entrance.',
         found_location: 'Main Library entrance',
-        finder_name: 'Guest Finder',
-        finder_contact: 'guest@example.test',
       });
     expect(submitted.status).toBe(303);
-    expect(submitted.headers.location).toContain('handoff=1');
+    expect(submitted.headers.location).toContain('/messages/');
 
+    // The scan is saved as an alert from the signed-in finder, with no office-receipt gate.
     const [alerts] = await pool.execute(
-      'SELECT id, awaiting_office_receipt, office_received_at FROM belonging_alerts WHERE belonging_id = ?',
+      'SELECT sender_user_id, awaiting_office_receipt FROM belonging_alerts WHERE belonging_id = ?',
       [belonging.id]
     );
     expect(alerts).toHaveLength(1);
-    expect(alerts[0].awaiting_office_receipt).toBe(1);
-    expect(alerts[0].office_received_at).toBeNull();
-    expect(await belongingModel.listAlerts(belonging.id)).toHaveLength(0);
-    let [notifications] = await pool.execute(
-      `SELECT id FROM notifications
-        WHERE user_id = ? AND type = 'belonging_found' AND body LIKE ?`,
-      [owner.id, '%' + belonging.tag_code + '%']
-    );
-    expect(notifications).toHaveLength(0);
+    expect(alerts[0].sender_user_id).toBe(finder.id);
+    expect(alerts[0].awaiting_office_receipt).toBe(0);
 
-    const staffAgent = request.agent(app);
-    await signIn(staffAgent, 'staff.test@cspc.edu.ph', 'StaffPass123!');
-    let queue = await staffAgent.get('/admin/staff');
-    expect(queue.status).toBe(200);
-    expect(queue.text).toContain(belonging.tag_code);
-    expect(queue.text).toMatch(/class="staff-queue__count">1 pending<\/span>/);
-    expect(queue.text).toContain(`data-qr-scanner-target="qr-proof-ref-${alerts[0].id}"`);
-    let queueCsrf = queue.text.match(/name="_csrf"\s+value="([^"]+)"/);
-    expect(queueCsrf).toBeTruthy();
-    const invalidQr = await staffAgent.post('/admin/staff/qr-alerts/' + alerts[0].id + '/received')
-      .type('form')
-      .send({
-        _csrf: queueCsrf[1],
-        received_location: 'lost_found_office',
-        proof_type: 'qr_code',
-        proof_reference: 'CSPC-LF-2099-ABCDE',
-      });
-    expect(invalidQr.status).toBe(303);
-    const [stillPending] = await pool.execute(
-      'SELECT awaiting_office_receipt FROM belonging_alerts WHERE id = ?',
-      [alerts[0].id]
-    );
-    expect(stillPending[0].awaiting_office_receipt).toBe(1);
-
-    queue = await staffAgent.get('/admin/staff');
-    queueCsrf = queue.text.match(/name="_csrf"\s+value="([^"]+)"/);
-    const received = await staffAgent.post('/admin/staff/qr-alerts/' + alerts[0].id + '/received')
-      .type('form')
-      .send({
-        _csrf: queueCsrf[1],
-        received_location: 'lost_found_office',
-        proof_type: 'qr_code',
-        proof_reference: belonging.tag_code,
-      });
-    expect(received.status).toBe(303);
-
-    const updatedAlerts = await belongingModel.listAlerts(belonging.id);
-    expect(updatedAlerts[0].awaiting_office_receipt).toBe(0);
-    expect(updatedAlerts[0].office_received_location).toBe('lost_found_office');
-    expect(updatedAlerts[0].office_received_by).toBe(staff.id);
-    expect(updatedAlerts[0].office_received_at).toBeTruthy();
-    expect(updatedAlerts[0].office_received_proof_type).toBe('qr_code');
-    expect(updatedAlerts[0].office_received_proof_ref).toBe(belonging.tag_code);
-    [notifications] = await pool.execute(
-      `SELECT id FROM notifications
-        WHERE user_id = ? AND type = 'belonging_found' AND body LIKE ?`,
+    // The owner is notified straight away with a link to the private conversation.
+    const [notifications] = await pool.execute(
+      `SELECT link FROM notifications
+        WHERE user_id = ? AND type = 'message_received' AND body LIKE ?`,
       [owner.id, '%' + belonging.tag_code + '%']
     );
     expect(notifications).toHaveLength(1);
-    expect(await belongingModel.listGuestAlertsNeedingReceipt()).not.toContainEqual(
-      expect.objectContaining({ id: alerts[0].id })
-    );
+    expect(notifications[0].link).toContain('/messages/');
   });
 
   it('stores the planned drop-off and notifies Staff/Admin in-app about guest reports', async () => {
